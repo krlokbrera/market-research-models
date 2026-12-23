@@ -23,6 +23,8 @@ Un punto básico equivale a 0,01%. El coste variable por lado es:
 
 ## Perfiles iniciales
 
+El perfil adicional config/ucits.json usa los supuestos tradicionales con IWDA.L como referencia. Las series ajustadas se convierten previamente a EUR. Revisar en particular si procede el coste de conversión de la operación.
+
 | Parámetro | Tradicional | Cripto |
 | --- | --- | --- |
 | benchmark | SPY | BTC-USD |

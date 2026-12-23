@@ -1,13 +1,26 @@
-# Validación realizada
+# Validación de la versión 0.2
 
-- Instalación editable del paquete completada en un entorno virtual local, sin descargar dependencias.
-- 14 pruebas superadas, incluidas ejecuciones completas de backtest tradicional y cripto sobre series sintéticas.
-- Comprobación de ejecución diferida, costes sin deuda, ausencia de información futura, ventanas incompletas y cambios de configuración inválidos.
-- Rechazo de encabezados duplicados o con fórmulas, fechas inválidas, precios no positivos/no finitos y sobrescritura de ejemplos.
-- Comprobación de manifiestos locales: etiqueta sintética, hash de entrada y ausencia de la ruta de origen.
-- Compilación de los módulos completada.
+Ejecutar en la raíz después de instalar el paquete.
 
-El entorno de validación usa Python 3.11.4, numpy 1.26.1, pandas 2.2.1 y scikit-learn 1.3.2. La instalación de dependencias en un entorno limpio con otras versiones compatibles requiere su propia validación.
+    python -m unittest discover -s tests -v
+    python -m compileall -q src
 
-No se publica un backtest con datos reales ni una afirmación de rendimiento financiero. No se ha realizado una auditoría externa del código o de vulnerabilidades de dependencias.
+Las pruebas de regresión cubren los calendarios tradicional y cripto, el desfase
+de ejecución, la última etiqueta admisible de Ridge, el control de volatilidad,
+los límites de exposición, el devengo de caja y el coste de transacciones.
+Comprueban que los tramos son comunes, no se solapan y se comparan con una
+referencia al mismo nivel de costes.
 
+Para el filtro semanal se prueban los cierres sin cambio, atrasados y anteriores
+al estado guardado, las ausencias de cobertura, el modo de seguimiento y la
+persistencia del filtro en cinco sesiones. Las pruebas editoriales revisan
+la estructura de las diez secciones, el calendario de dos semanas, el escape de
+texto, los enlaces, las tablas adaptables y los índices de resaltado.
+
+La validación local adicional con dependencias de informes incluye dos figuras,
+un anexo y un PDF de varias páginas con fuentes locales. Verificar los documentos
+reales de cada edición, especialmente las cifras, los enlaces, las filas y las
+imágenes insertadas en el correo.
+
+Las pruebas usan datos sintéticos. No acreditan rendimiento, calidad de una
+fuente financiera, disponibilidad de correo ni resultados futuros.

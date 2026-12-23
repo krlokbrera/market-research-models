@@ -54,7 +54,7 @@ A broken trend filter or score below 40 removes an incumbent at the weekly revie
 Pass --previous path/to/selection.json from the preceding weekly decision.
 Without it, this is an initial screen, not evidence of an entry from a prior
 portfolio. The state records selected tickers, last close and ranked universe;
-same/future-close state is rejected. The legacy JSON ticker-list format is also
+an identical close holds the prior decision and a regressing close is rejected. The legacy JSON ticker-list format is also
 accepted for compatibility, with no timestamp check available. Keep state private.
 
 Review the full universe on Monday; Thursday refreshes evidence and risks without
@@ -84,3 +84,43 @@ costs, spreads, FX, taxes and suitability require separate assessment.
 Keep inputs, raw data, results, PDFs, charts, editorial briefs, recipient addresses,
 selection state and credentials outside the public repository. The code makes no
 network calls, sends no email, and places no investment orders.
+
+## Decision and review in version 0.2
+
+For a weekly decision, supply the last verified state and the latest complete
+session from the relevant trading calendar. Replace the two date placeholders.
+
+    python -m market_models.sectors --prices private/eur.csv --config config/sectors.json --asof YYYY-MM-DD --previous private/selection.json --expected-close YYYY-MM-DD --charts
+
+Add `--review` for Thursday. This option requires a dated state. It refreshes
+the ranking and figures without changing the saved selection, even if an ETF
+fails the trend test. Use `--charts` for just the two newsletter figures or
+`--pdf` for those figures plus the quantitative appendix. The relative-strength
+chart is sorted by total score. Explain [C] (weekly selection) and * (baseline)
+in its caption. The second chart rebases 127 common closes to 100 and includes
+the benchmark. Mention any missing candidate separately.
+
+Only persist a new weekly state if `metadata.json` reports `rotation_allowed`
+and an independent check confirms the expected session, data and universe.
+The program never writes back to the input document. With `--review`, an
+identical close, a missing configured sector or previous candidate, or an observed
+close before `--expected-close`, `hold_reasons` explains why the decision is
+frozen. A dated prior selection is copied unchanged. With no dated prior state,
+a blocked run can only describe coverage and must never establish a new baseline.
+The optional expected date cannot be inferred from the last CSV row or a generic
+weekday calendar. Without this input the program cannot detect a missing session
+within the seven-day staleness limit.
+
+Use `metadata.last_close` for the latest evidence and `decision_close` for the
+weekly selection. `watch` and `unavailable` are monitoring and coverage statuses.
+`window_starts` records the observation at the beginning of each return window.
+`above_ma200` and `eligible_sectors` in the metadata measure breadth.
+In screen.csv, `ma200_gap` and `relative_21` are fractions. `eligible_last_5`
+counts the most recent five closes passing all three trend conditions, including
+the latest. These diagnostics leave the score and entry/retention rules unchanged.
+
+For historical simulations on the sector panel use `config/ucits.json`.
+It names IWDA.L as the buy-and-hold reference. The reference is also an eligible
+asset in the momentum, Ridge and equal-weight portfolios. The weekly screen
+excludes it from the sector ranks. The simulations do not reconstruct the weekly
+screen or the deals of any investor.

@@ -133,3 +133,33 @@ cortadas, gráficos ilegibles o espacios excesivos. Contrastar las cifras del
 correo y PDF, los enlaces, la frescura de datos y cada fecha de resultados.
 Si faltan datos, explicitar la cobertura y las conclusiones provisionales.
 Las pruebas del formato no verifican rentabilidad ni sustituyen esa revisión.
+
+## Diseño y controles desde la versión 0.2
+
+La cabecera muestra la fecha de edición. En cutoff_note indicar los cierres reales
+y una incidencia que afecte a la conclusión. Reservar la explicación más amplia
+para la sección correspondiente. En summary usar tres o cuatro párrafos cortos
+con una primera frase en negrita mediante el campo opcional lead.
+
+```json
+{"type":"paragraph","lead":"Cambio de la semana.","text":"Describir el hecho y explicar su importancia."}
+```
+
+El campo opcional highlight_rows de una tabla contiene índices de filas de datos,
+desde 1. Para destacar la primera y la tercera se usa `"highlight_rows": [1, 3]`.
+Conservar [C] y la leyenda incluso con color. En tablas financieras, situar el
+nombre a la izquierda y las métricas en columnas con encabezados breves.
+El correo adapta las tablas de cinco o más columnas en clientes que admiten
+consultas de medios y conserva una tabla HTML con estilos en línea en los demás.
+El PDF repite las cabeceras, conserva las filas y agrupa las fichas breves.
+El campo raíz opcional `"pdf_break_before": ["sectors", "earnings"]` inicia esas
+secciones en nueva página solo en el PDF. Revisar la paginación tras componer.
+
+La validación rechaza secciones principales sin contenido común, resultados
+duplicados por fecha, empresa y periodo, y filas resaltadas inexistentes.
+Con cobertura insuficiente explicar el límite en texto compartido. El calendario
+se compone automáticamente aunque falten anuncios.
+
+Contrastar los tres datos de cabecera, el estado semanal y las tablas con el brief.
+Comprobar el PDF real, los enlaces, que cada imagen cid: tenga su adjunto inline
+y que el mensaje se entienda con las imágenes desactivadas.

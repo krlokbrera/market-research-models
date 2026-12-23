@@ -53,7 +53,7 @@ Cada ejecución crea un subdirectorio nuevo bajo --output, con fecha UTC y un id
 El backtest genera:
 - Libro diario, operaciones y costes por estrategia.
 - Pesos objetivo y predicciones de los modelos.
-- metrics.json con rendimiento, riesgo, costes y sensibilidad al doble de costes.
+- metrics.json con rendimiento, riesgo, costes y sensibilidad al doble de costes para los cuatro casos. En vs_benchmark, excess_return es la diferencia entre rentabilidades acumuladas en tanto por uno. Se calculan también diferencias por bloques completos de 63 intervalos en ambos escenarios.
 - run_manifest.json con versión del paquete, parámetros, intervalo, etiqueta del dato y hash del archivo de entrada.
 
 risk produce risk.csv; event produce event.csv. Una ventana de evento incompleta queda vacía, no como cero. Los resultados se escriben en local y no se transmiten.
