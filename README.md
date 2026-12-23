@@ -7,10 +7,10 @@ Este repositorio contiene **solo código de modelos y composición editorial, co
 ## Modelos incluidos
 
 - Momentum 12–1 con filtro de tendencia SMA200.
-- Asignación inversa a volatilidad, límites por activo y control de riesgo de cartera.
+- Asignación inversa a volatilidad con dos escalas de riesgo y límites por activo.
 - Regresión Ridge con ajuste temporal, estandarización en entrenamiento y purga de etiquetas.
 - Simulación con costes, caja y ejecución diferida.
-- Comparación con comprar y mantener y equiponderación inicial.
+- Comparación neta por tramos de 63 intervalos y sensibilidad al duplicar costes, incluida la referencia.
 - Volatilidad, EWMA, drawdown, Sharpe y expected shortfall.
 - Escenarios por bootstrap de bloques.
 - Estudio de evento respecto a un benchmark cripto.
@@ -27,6 +27,7 @@ Los modelos son herramientas de investigación. Las pruebas sintéticas verifica
 | src/market_models/newsletter.py | Composición local de newsletter y PDF |
 | docs/NEWSLETTER.md | Secciones, calendario de 14 días y contrato editorial |
 | config/traditional.json | Parámetros del mercado tradicional |
+| config/ucits.json | Simulaciones de ETF en EUR con referencia IWDA.L |
 | config/crypto.json | Parámetros independientes de cripto |
 | docs/USAGE.md | Formato de datos y guía de ejecución |
 | docs/CONFIGURATION.md | Parámetros y unidades |
@@ -93,9 +94,9 @@ La lógica se ha probado con series sintéticas. No se publica un historial de r
 El universo elegido puede introducir sesgo de selección. El backtest usa unidades fraccionarias de retorno total, costes supuestos y caja sin deuda; no incorpora impuestos personales, aportaciones, pérdidas por custodia, financiación, staking o derivados. Una volatilidad objetivo no limita las pérdidas. Los escenarios de bootstrap no son probabilidades objetivas del futuro.
 
 
-## Radar sectorial dinamico
+## Radar sectorial dinámico
 
-El filtro compara ETF sectoriales en EUR y conserva seis sectores como baseline de observacion. La configuracion incluye 13 representantes; la lista destacada puede incorporar o retirar sectores cada semana, con umbrales de entrada/salida y motivos auditables. Consulta [SECTOR_REPORTS.md](docs/SECTOR_REPORTS.md) para datos, ejecucion y limites. Los datos, informes y destinatarios permanecen fuera del repositorio.
+El filtro compara ETF sectoriales en EUR y conserva seis sectores de observación permanente. La configuración incluye 13 representantes. La lista destacada puede incorporar o retirar sectores cada semana, con umbrales de entrada/salida y motivos auditables. Consulta [SECTOR_REPORTS.md](docs/SECTOR_REPORTS.md) para datos, ejecución y límites. En la revisión de mitad de semana usa `--review` con estado fechado. La opción `--expected-close` permite detectar una sesión aún pendiente. `--charts` genera ambas figuras. Los datos, informes y destinatarios permanecen fuera del repositorio.
 
 ## Newsletter y PDF completo
 
