@@ -28,7 +28,7 @@
       "issuer_url": "https://www.ssga.com/uk/en_gb/institutional/etfs/state-street-spdr-msci-world-financials-ucits-etf-wfin-na"
     },
     "WNRG.L": {
-      "name": "Energia",
+      "name": "Energía",
       "baseline": true,
       "issuer_url": "https://www.ssga.com/uk/en_gb/institutional/etfs/state-street-spdr-msci-world-energy-ucits-etf-wnrg-na"
     },
@@ -48,7 +48,7 @@
       "issuer_url": "https://www.ssga.com/uk/en_gb/institutional/etfs/state-street-spdr-msci-world-materials-ucits-etf-wmat-na"
     },
     "WCOS.L": {
-      "name": "Consumo basico",
+      "name": "Consumo básico",
       "baseline": false,
       "issuer_url": "https://www.ssga.com/ch/en_gb/institutional/etfs/state-street-spdr-msci-world-consumer-staples-ucits-etf-wcos-na"
     },
@@ -63,7 +63,7 @@
       "issuer_url": "https://www.ssga.com/uk/en_gb/institutional/etfs/state-street-spdr-msci-world-communication-services-ucits-etf-wtel-na"
     },
     "WTEC.L": {
-      "name": "Tecnologia amplia",
+      "name": "Tecnología amplia",
       "baseline": false,
       "issuer_url": "https://www.ssga.com/uk/en_gb/institutional/etfs/state-street-spdr-msci-world-technology-ucits-etf-wtch-na"
     },
