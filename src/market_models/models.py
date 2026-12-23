@@ -52,6 +52,27 @@ def rebalance_positions(index, frequency):
     key = index.to_period("M" if frequency == "monthly" else "W-SUN")
     return np.flatnonzero(np.asarray(key[:-1] != key[1:]))
 
+def forward_returns(prices, horizon=21):
+    """Signal at close i, transact at close i+1, hold for horizon intervals."""
+    return prices.shift(-(horizon + 1)) / prices.shift(-1) - 1
+
+
+def risk_budget(returns, annualization, cap, target_vol):
+    """Long-only inverse risk weights. Protect against both slow and fast risk."""
+    slow = returns.std()
+    fast = returns.ewm(halflife=10, adjust=True).std().iloc[-1]
+    sigma = pd.concat([slow, fast], axis=1).max(axis=1)
+    inverse = 1 / sigma
+    weights = (inverse / inverse.sum()).clip(upper=cap)
+    # Estimate risk of the actual mix, retaining cross-asset correlations.
+    portfolio = returns @ weights
+    risk = max(portfolio.std(), portfolio.ewm(halflife=10, adjust=True).std().iloc[-1])
+    risk *= np.sqrt(annualization)
+    if risk > target_vol:
+        weights *= target_vol / risk
+    return weights
+
+
 def signals(prices, kind="momentum", annualization=252, target_vol=.10,
             cap=.35, top_n=3, rebalance="monthly"):
     if annualization not in (252, 365) or rebalance not in ("monthly", "weekly"):
@@ -61,6 +82,10 @@ def signals(prices, kind="momentum", annualization=252, target_vol=.10,
     if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
         raise ValueError("top_n must be a positive integer.")
     p = validate_prices(prices)
+    if kind not in ("ridge", "momentum"):
+        raise ValueError("Unknown model")
+    if annualization == 365 and (p.index.to_series().diff().iloc[1:] != pd.Timedelta(days=1)).any():
+        raise ValueError("Crypto requires consecutive daily closes.")
     r = p.pct_change(fill_method=None)
     vol = r.rolling(63).std() * np.sqrt(annualization)
     lookback, skip = (365, 30) if annualization == 365 else (252, 21)
@@ -68,18 +93,20 @@ def signals(prices, kind="momentum", annualization=252, target_vol=.10,
     trend = p > p.rolling(200).mean()
     out = pd.DataFrame(np.nan, index=p.index, columns=p.columns)
     predictions = pd.DataFrame(np.nan, index=p.index, columns=p.columns)
-    fs = {s: features(p[s]) for s in p}
+    if kind == "ridge":
+        horizon = 21
+        fs = {s: features(p[s]) for s in p}
+        labels = forward_returns(p, horizon)
     for t in rebalance_positions(p.index, rebalance):
         if t < lookback:
             continue
         if kind == "ridge":
             for s in p:
-                # y_i uses prices at i+21. Last training label ends strictly before t.
+                # The last included row i must satisfy i+1+horizon < t.
                 x = fs[s]
-                y = p[s].shift(-21) / p[s] - 1
-                cutoff = t - 21
-                train = x.iloc[max(0, t-1260):cutoff].copy()
-                target = y.reindex(train.index)
+                cutoff = t - horizon - 1
+                train = x.iloc[max(0, t-1260):cutoff]
+                target = labels[s].reindex(train.index)
                 ok = train.notna().all(axis=1) & target.notna()
                 if ok.sum() < 252 or x.iloc[t].isna().any():
                     continue
@@ -93,18 +120,12 @@ def signals(prices, kind="momentum", annualization=252, target_vol=.10,
         elif kind == "momentum":
             score = momentum.iloc[t].copy()
             eligible = (score > 0) & trend.iloc[t]
-        else:
-            raise ValueError("Unknown model")
         eligible &= vol.iloc[t].notna() & (vol.iloc[t] > 1e-8)
-        chosen = score[eligible].nlargest(top_n).index
+        chosen = score[eligible].sort_index().nlargest(top_n).index
         w = pd.Series(0.0, index=p.columns)
         if len(chosen):
-            inv = 1 / vol.iloc[t][chosen]
-            w.loc[chosen] = (inv / inv.sum()).clip(upper=cap)
-            cov = r.iloc[t-62:t+1].cov().to_numpy() * annualization
-            risk = np.sqrt(max(0.0, float(w.to_numpy() @ cov @ w.to_numpy())))
-            if risk > target_vol:
-                w *= target_vol / risk
+            w.loc[chosen] = risk_budget(r.iloc[t-62:t+1][chosen], annualization,
+                                        cap, target_vol)
         out.iloc[t] = w
     return out, predictions
 
@@ -120,7 +141,9 @@ def simulate(prices, targets, capital=3000.0, costs=None,
         raise ValueError("Invalid finite cash, trade or calendar setting.")
     if capital <= 0 or cash_rate < 0:
         raise ValueError("Positive capital and nonnegative cash rate required.")
-    if set(targets.columns) != set(p.columns):
+    if targets.index.has_duplicates or not targets.index.isin(p.index).all():
+        raise ValueError("Target dates must be unique and match price dates.")
+    if targets.columns.has_duplicates or set(targets.columns) != set(p.columns):
         raise ValueError("Target assets must match prices.")
     mixed = targets.notna().any(axis=1) & ~targets.notna().all(axis=1)
     if mixed.any():
@@ -133,7 +156,8 @@ def simulate(prices, targets, capital=3000.0, costs=None,
     returns = p.pct_change(fill_method=None).fillna(0.0).to_numpy()
     for t, date in enumerate(p.index):
         v *= 1 + returns[t]
-        cash *= 1 + daily_cash
+        if t:
+            cash *= 1 + daily_cash
         cost_today, turnover = 0.0, 0.0
         # Yesterday's signal; current close is never used to form this order.
         if t and targets.iloc[t-1].notna().all():
@@ -161,7 +185,7 @@ def simulate(prices, targets, capital=3000.0, costs=None,
                 for j in buys:
                     amount = delta[j] * scale
                     fee = costs.commission_eur + amount * costs.variable
-                    if amount < min_trade or amount + fee > cash + 1e-8:
+                    if amount <= 0 or amount < min_trade or amount + fee > cash + 1e-8:
                         continue
                     v[j] += amount
                     cash -= amount + fee
@@ -176,20 +200,40 @@ def simulate(prices, targets, capital=3000.0, costs=None,
 
 def metrics(ledger, initial, annualization=252, cash_rate=0.0):
     eq = ledger.equity
-    rr = pd.Series(np.r_[eq.iloc[0]/initial-1, eq.to_numpy()[1:]/eq.to_numpy()[:-1]-1],
-                   index=eq.index)
+    if len(eq) < 2 or not np.isclose(eq.iloc[0], initial, rtol=1e-12, atol=1e-9):
+        raise ValueError("Ledger must start at initial capital, before the first interval.")
+    rr = eq.pct_change(fill_method=None).iloc[1:]
     peak = np.maximum.accumulate(np.r_[initial, eq.to_numpy()])[1:]
-    sd = rr.std(ddof=1)
+    sd = rr.std(ddof=1) if len(rr) > 1 else None
     tail = rr[rr <= rr.quantile(.05)]
-    return {"observations":len(rr), "final_eur":float(eq.iloc[-1]),
+    return {"observations":len(eq), "intervals":len(rr), "final_eur":float(eq.iloc[-1]),
         "total_return":float(eq.iloc[-1]/initial-1),
         "cagr":float((eq.iloc[-1]/initial)**(annualization/len(rr))-1),
-        "volatility":float(sd*np.sqrt(annualization)),
-        "sharpe_vs_cash":float((rr.mean()-((1+cash_rate)**(1/annualization)-1))/sd*np.sqrt(annualization)) if sd > 0 else None,
+        "volatility":float(sd*np.sqrt(annualization)) if sd is not None else None,
+        "sharpe_vs_cash":float((rr.mean()-((1+cash_rate)**(1/annualization)-1))/sd*np.sqrt(annualization)) if sd is not None and sd > 0 else None,
         "max_drawdown":float((eq.to_numpy()/peak-1).min()),
         "daily_expected_shortfall_95":float(tail.mean()),
         "total_cost_eur":float(ledger.cost_eur.sum()),
-        "annual_traded_over_average_equity":float(ledger.traded_eur.sum()/eq.mean()*annualization/len(eq))}
+        "annual_traded_over_average_equity":float(ledger.traded_eur.sum()/eq.mean()*annualization/len(rr))}
+
+def paired_comparison(strategy, benchmark, block=63):
+    """Net returns in matched, disjoint blocks ending at the latest close."""
+    if (not strategy.index.equals(benchmark.index) or strategy.index.has_duplicates
+            or not strategy.index.is_monotonic_increasing or len(strategy) < 2):
+        raise ValueError("Comparison requires identical, ordered ledger dates.")
+    if isinstance(block, bool) or not isinstance(block, int) or block < 1:
+        raise ValueError("Invalid comparison block length.")
+    a, b = strategy.equity, benchmark.equity
+    gap = a.iloc[-1]/a.iloc[0] - b.iloc[-1]/b.iloc[0]
+    offset = (len(a) - 1) % block
+    excess = (a.iloc[offset::block].pct_change(fill_method=None)
+              - b.iloc[offset::block].pct_change(fill_method=None)).iloc[1:]
+    return {"excess_return": float(gap), "block_intervals": block,
+            "complete_blocks": len(excess), "initial_intervals_omitted": offset,
+            "blocks_ahead": int((excess > 0).sum()),
+            "median_block_excess": float(excess.median()) if len(excess) else None,
+            "worst_block_excess": float(excess.min()) if len(excess) else None}
+
 
 def block_scenarios(returns, initial, annualization=252, paths=1000, seed=81):
     """Empirical block bootstrap, conditional scenario, not a forecast."""
@@ -242,6 +286,8 @@ def event_study(prices, event_date, benchmark="BTC-USD",
 
 def risk_snapshot(prices,annualization=252):
     p=validate_prices(prices)
+    if annualization == 365 and (p.index.to_series().diff().iloc[1:] != pd.Timedelta(days=1)).any():
+        raise ValueError("Crypto requires consecutive daily closes.")
     r=p.pct_change(fill_method=None)
     rows=[]
     for s in p:
@@ -250,10 +296,10 @@ def risk_snapshot(prices,annualization=252):
         tail=z.tail(annualization)
         q=tail.quantile(.05)
         row={"asset":s,"last_date":p.index[-1],"last_price":last,
-             "vol63":float(z.tail(63).std()*np.sqrt(annualization)),
+             "vol63":float(z.tail(63).std()*np.sqrt(annualization)) if len(z) >= 63 else None,
              "ewma_vol":float(np.sqrt(z.pow(2).ewm(alpha=.06,adjust=False).mean().iloc[-1]*annualization)),
-             "es95_daily":float(tail[tail<=q].mean()),
-             "distance_sma200":float(last/p[s].tail(200).mean()-1)}
+             "es95_daily":float(tail[tail<=q].mean()) if len(tail) == annualization else None,
+             "distance_sma200":float(last/p[s].tail(200).mean()-1) if len(p) >= 200 else None}
         for n,name in [(21,"return_21obs"),(63,"return_63obs"),(annualization,"return_1year")]:
             row[name]=float(last/p[s].iloc[-n-1]-1) if len(p)>n else None
         rows.append(row)

@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from . import __version__
 from .models import (Costs, validate_prices, signals, simulate, metrics,
-                     risk_snapshot, block_scenarios, event_study)
+                     risk_snapshot, block_scenarios, event_study, paired_comparison)
 
 REQUIRED = {"benchmark","annualization","target_vol","cap","top_n","rebalance",
     "commission_eur","spread_bps","slippage_bps","fx_bps","fee_bps",
@@ -58,16 +58,15 @@ def load_prices(path, asof=None):
     if not f.date.str.fullmatch(r"\d{4}-\d{2}-\d{2}",na=False).all():
         raise ValueError("Dates must be YYYY-MM-DD without time or timezone suffixes.")
     f["date"] = pd.to_datetime(f.date,format="%Y-%m-%d",errors="raise")
-    f = f.set_index("date").apply(pd.to_numeric,errors="raise")
-    f = validate_prices(f)
+    f = f.set_index("date")
     if asof:
         cutoff = pd.Timestamp(asof)
-        if cutoff.tzinfo is not None:
+        if pd.isna(cutoff) or cutoff.tzinfo is not None or cutoff != cutoff.normalize():
             raise ValueError("asof must be a daily date without timezone.")
         f = f.loc[f.index < cutoff]
     if len(f) < 2:
         raise ValueError("Need at least two complete observations after the cutoff.")
-    return f
+    return validate_prices(f.apply(pd.to_numeric, errors="raise"))
 
 def dump(path,obj):
     Path(path).write_text(json.dumps(obj,indent=2,ensure_ascii=False,
@@ -97,7 +96,7 @@ def run_backtest(p,cfg,capital,out):
     start = max(firsts)
     q = p.loc[start:]
     cost = Costs(**{k:cfg[k] for k in COST_KEYS})
-    results = {}
+    results, ledgers, all_targets = {}, {}, {}
     for name in ("momentum","ridge","buy_hold","equal_weight"):
         if name in strategies:
             targets = strategies[name].loc[start:]
@@ -110,6 +109,8 @@ def run_backtest(p,cfg,capital,out):
                 targets.iloc[0] = 1/len(q.columns)
         ledger,trades = simulate(q,targets,capital,cost,cfg["cash_rate"],
                                   cfg["annualization"],cfg["min_trade_eur"])
+        ledgers[name] = ledger
+        all_targets[name] = targets
         results[name] = metrics(ledger,capital,cfg["annualization"],cfg["cash_rate"])
         save_csv(out/(name+"_ledger.csv"),ledger)
         trades.to_csv(out/(name+"_trades.csv"),index=False)
@@ -120,12 +121,19 @@ def run_backtest(p,cfg,capital,out):
             results[name]["conditional_scenarios"] = block_scenarios(
                 ledger.equity.pct_change(),capital,cfg["annualization"])
     doubled = Costs(**{k:v*2 for k,v in asdict(cost).items()})
-    for name in ("momentum","ridge"):
-        ledger,_ = simulate(q,strategies[name].loc[start:],capital,doubled,
-                            cfg["cash_rate"],cfg["annualization"],cfg["min_trade_eur"])
+    stress = {}
+    for name, targets in all_targets.items():
+        ledger,_ = simulate(q,targets,capital,doubled,cfg["cash_rate"],
+                            cfg["annualization"],cfg["min_trade_eur"])
+        stress[name] = ledger
         results[name]["double_costs"] = metrics(ledger,capital,cfg["annualization"],cfg["cash_rate"])
+    for name in results:
+        if name != "buy_hold":
+            results[name]["vs_benchmark"] = paired_comparison(ledgers[name], ledgers["buy_hold"])
+            results[name]["double_costs"]["vs_benchmark"] = paired_comparison(
+                stress[name], stress["buy_hold"])
     dump(out/"metrics.json",{"first_signal":str(start),"last_data":str(q.index.max()),
-        "capital_eur":capital,"results":results,
+        "capital_eur":capital,"benchmark":cfg["benchmark"],"results":results,
         "limits":["Before personal tax; fractional total-return units.",
             "Current chosen universe introduces selection bias.",
             "Bootstrap is conditional on historical observations, not a forecast.",

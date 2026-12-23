@@ -47,10 +47,9 @@ def screen(prices, benchmark, asof):
     cutoff = pd.Timestamp(asof)
     if pd.isna(cutoff) or cutoff.tzinfo is not None or cutoff != cutoff.normalize():
         raise ValueError("asof must be a daily date without timezone")
-    prices = validate_prices(prices)
     if benchmark not in prices or prices.shape[1] < 3:
         raise ValueError("Need a benchmark and at least two sector ETFs")
-    common = prices.loc[prices.index < cutoff].copy()
+    common = validate_prices(prices.loc[prices.index < cutoff])
     if common.empty or (cutoff-common.index[-1]).days > 7:
         raise ValueError("Missing or stale prices")
     if len(common) < 253:
@@ -73,7 +72,16 @@ def screen(prices, benchmark, asof):
     table["score"] = 100*(.35*rank01(table.relative_3m)+.25*rank01(table.relative_6m)
                            +.20*rank01(-table.volatility)+.20*rank01(table.drawdown_1y))
     table["eligible"] = (table.return_3m > 0) & (table.relative_3m > 0) & table.above_ma200
-    return table.sort_values("score", ascending=False), common
+    # Diagnostics do not change the weekly score, trend gate or retention rule.
+    recent = common.tail(204)
+    gains = recent.pct_change(63, fill_method=None).tail(5)
+    passed = ((gains > 0) & gains.gt(gains[benchmark], axis=0)
+              & (recent.tail(5) > recent.rolling(200).mean().tail(5)))
+    table["eligible_last_5"] = passed.sum(axis=0).astype(int)
+    table["ma200_gap"] = common.iloc[-1]/common.tail(200).mean()-1
+    short = common.iloc[-1]/common.iloc[-22]-1
+    table["relative_21"] = short - short[benchmark]
+    return table.sort_index().sort_values("score", ascending=False, kind="stable"), common
 
 
 def select_sectors(table, previous=(), entry=60, exit_score=40, limit=3):
@@ -95,12 +103,80 @@ def explain_changes(table, selected, previous=(), exit_score=40, initial=False):
             status = "retained" if ticker in previous else "initial" if initial else "entered"
             reason = "qualifying_previous_selection" if ticker in previous else "entry_score_and_trend"
         else:
-            status = "exited"
+            status = "unavailable" if ticker not in table.index else "exited"
             reason = ("outside_current_data_universe" if ticker not in table.index else
                       "trend_filter_failed" if not table.loc[ticker, "eligible"] else
                       "score_below_exit" if table.loc[ticker, "score"] < exit_score else "capacity_limit")
         changes.append({"ticker": ticker, "status": status, "reason": reason})
     return changes
+
+
+def decision(table, common, cfg, asof, old=None, review=False, expected_close=None):
+    """Return state, audit trail and metadata without mutating the saved decision."""
+    last = common.index[-1]
+    prior = old if isinstance(old, dict) else {}
+    previous = prior.get("selected") if isinstance(old, dict) else ([] if old is None else old)
+    if (not isinstance(previous, list) or len(previous) > 3
+            or not all(isinstance(t, str) and ASSET.fullmatch(t) for t in previous)
+            or len(set(previous)) != len(previous)):
+        raise ValueError("Invalid previous selection")
+    if review and not isinstance(old, dict):
+        raise ValueError("Review needs a dated weekly state")
+    previous_close = None
+    if isinstance(old, dict):
+        previous_close = pd.Timestamp(prior.get("last_close"))
+        if (pd.isna(previous_close) or previous_close.tzinfo is not None
+                or previous_close != previous_close.normalize() or previous_close > last):
+            raise ValueError("Invalid previous state or regressing close")
+        if prior.get("currency", "EUR") != "EUR" or prior.get("benchmark", cfg["benchmark"]) != cfg["benchmark"]:
+            raise ValueError("Incompatible benchmark or currency in previous state")
+    expected = None
+    if expected_close is not None:
+        expected = pd.Timestamp(expected_close)
+        if (pd.isna(expected) or expected.tzinfo is not None or expected != expected.normalize()
+                or expected >= pd.Timestamp(asof) or expected < last):
+            raise ValueError("Expected close must be >= observed close and strictly before cutoff")
+    universe = sorted(table.index)
+    missing = sorted(set(cfg["sectors"]) - set(universe))
+    unpriced = sorted(set(previous) - set(universe))
+    reasons = []
+    if review:
+        reasons.append("review_only")
+    if last == previous_close:
+        reasons.append("unchanged_close")
+    if missing or unpriced:
+        reasons.append("incomplete_coverage")
+    if expected is not None and last < expected:
+        reasons.append("pending_close")
+    rotation = cfg.get("rotation", {})
+    if reasons:
+        selected = previous.copy()
+        changes = [{"ticker": t, "status": "unavailable" if t in unpriced else "watch",
+                    "reason": "missing_price" if t in unpriced else "no_rotation"}
+                   for t in selected]
+    else:
+        selected = select_sectors(table, previous, **rotation)
+        changes = explain_changes(table, selected, previous, rotation.get("exit_score", 40), old is None)
+    state = {"selected": selected, "last_close": str(last.date()), "universe": universe,
+             "cutoff_exclusive": str(pd.Timestamp(asof).date()), "currency": "EUR",
+             "benchmark": cfg["benchmark"]}
+    if reasons and isinstance(old, dict):
+        state = prior.copy()
+    meta = {
+        "cutoff_exclusive": str(pd.Timestamp(asof).date()), "last_close": str(last.date()),
+        "expected_close": str(expected.date()) if expected is not None else None,
+        "decision_close": state["last_close"] if not reasons or prior else None,
+        "rotation_allowed": not reasons, "hold_reasons": reasons, "unpriced_previous": unpriced,
+        "first_close": str(common.index[0].date()), "observations": len(common),
+        "window_starts": {str(n): str(common.index[-n-1].date()) for n in (21, 63, 126, 252)},
+        "currency": "EUR", "benchmark": cfg["benchmark"],
+        "configured_sectors": len(cfg["sectors"]), "ranked_sectors": len(table),
+        "eligible_sectors": int(table.eligible.sum()),
+        "above_ma200": int(table.above_ma200.sum()),
+        "excluded_missing_columns": missing,
+        "universe_changed": "universe" in prior and sorted(prior["universe"]) != universe,
+    }
+    return state, changes, meta
 
 
 def main():
@@ -110,47 +186,35 @@ def main():
     parser.add_argument("--asof", required=True, help="Exclusive cutoff YYYY-MM-DD")
     parser.add_argument("--previous", help="Private previous weekly selection.json")
     parser.add_argument("--output", default="outputs")
+    parser.add_argument("--review", action="store_true", help="Refresh evidence only, keep dated decision")
+    parser.add_argument("--expected-close", help="Latest independently confirmed complete session YYYY-MM-DD")
+    parser.add_argument("--charts", action="store_true", help="Create both newsletter figures")
     parser.add_argument("--pdf", action="store_true")
     parser.add_argument("--georgia-dir", help="Local directory with licensed Georgia TTFs")
     args = parser.parse_args()
     cfg = load_sector_config(args.config)
-    prices = load_prices(args.prices)
+    prices = load_prices(args.prices, args.asof)
     expected = {cfg["benchmark"], *cfg["sectors"]}
     if not set(prices.columns) <= expected or cfg["benchmark"] not in prices:
         raise ValueError("CSV must contain benchmark and only configured ETFs")
     table, common = screen(prices, cfg["benchmark"], args.asof)
-    old = json.loads(Path(args.previous).read_text(encoding="utf-8")) if args.previous else {}
-    previous = old.get("selected", []) if isinstance(old, dict) else old
-    if not isinstance(previous, list) or not all(isinstance(t, str) and ASSET.fullmatch(t) for t in previous):
-        raise ValueError("Previous selection must contain safe ticker strings")
-    if isinstance(old, dict) and args.previous:
-        previous_close = pd.Timestamp(old.get("last_close"))
-        if pd.isna(previous_close) or previous_close.tzinfo is not None or previous_close >= common.index[-1]:
-            raise ValueError("Previous state must precede current last close")
-    rotation = cfg.get("rotation", {})
-    selected = select_sectors(table, previous, **rotation)
-    table["selected"] = table.index.isin(selected)
+    old = json.loads(Path(args.previous).read_text(encoding="utf-8-sig")) if args.previous else None
+    state, changes, metadata = decision(table, common, cfg, args.asof, old,
+                                       args.review, args.expected_close)
+    table["selected"] = table.index.isin(state["selected"])
     table["baseline"] = [cfg["sectors"][t].get("baseline", False) for t in table.index]
-    changes = explain_changes(table, selected, previous, rotation.get("exit_score", 40), not args.previous)
     output = Path(args.output)/("sectors_"+uuid4().hex)
     output.mkdir(parents=True, exist_ok=False)
-    table.to_csv(output/"screen.csv")
-    state = {"selected": selected, "last_close": str(common.index[-1].date()),
-             "universe": sorted(table.index), "cutoff_exclusive": args.asof}
-    metadata = {
-        "cutoff_exclusive": args.asof, "last_close": state["last_close"],
-        "first_close": str(common.index[0].date()), "observations": len(common),
-        "currency": "EUR", "benchmark": cfg["benchmark"],
-        "configured_sectors": len(cfg["sectors"]), "ranked_sectors": len(table),
-        "excluded_missing_columns": sorted(expected-set(prices.columns)),
-        "universe_changed": bool(isinstance(old, dict) and args.previous and old.get("universe") != sorted(table.index)),
-        "input_sha256": hashlib.sha256(Path(args.prices).read_bytes()).hexdigest()
-    }
+    table.to_csv(output/"screen.csv", index_label="ticker")
+    metadata["input_sha256"] = hashlib.sha256(Path(args.prices).read_bytes()).hexdigest()
     for name, value in (("selection", state), ("changes", changes), ("metadata", metadata)):
         (output/(name+".json")).write_text(json.dumps(value, indent=2, allow_nan=False), encoding="utf-8")
     if args.pdf:
         from .reporting import render_report
-        render_report(table, common, cfg, output, args.georgia_dir)
+        render_report(table, common, cfg, output, args.georgia_dir, metadata)
+    elif args.charts:
+        from .reporting import render_charts
+        render_charts(table, common, cfg, output, args.georgia_dir)
     print(output)
 
 
